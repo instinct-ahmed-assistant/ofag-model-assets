@@ -40,6 +40,42 @@ jobs:
           PY
           python export.py
           ls -l model*
+      - name: Fold constant Transposes into the weights
+        run: |
+          python - <<'PY'
+          # The legacy export writes every Linear weight as Transpose(initializer) feeding MatMul, so the quantizer
+          # never sees a constant MatMul weight and leaves 516M float values. Transposing the constants here fixes that.
+          import onnx, numpy as np
+          from onnx import numpy_helper
+          m = onnx.load("model.onnx", load_external_data=True)
+          g = m.graph
+          init = {t.name: t for t in g.initializer}
+          uses = {}
+          for nd in g.node:
+              for i in nd.input: uses[i] = uses.get(i, 0) + 1
+          keep, folded, elems = [], 0, 0
+          new_inits = []
+          drop = set()
+          for nd in g.node:
+              if nd.op_type == "Transpose" and nd.input[0] in init:
+                  t = init[nd.input[0]]
+                  perm = list(next((a.ints for a in nd.attribute if a.name == "perm"), []))
+                  arr = numpy_helper.to_array(t)
+                  perm = perm or list(range(arr.ndim))[::-1]
+                  new_inits.append(numpy_helper.from_array(np.ascontiguousarray(arr.transpose(perm)), nd.output[0]))
+                  folded += 1; elems += arr.size
+                  uses[nd.input[0]] -= 1
+                  if uses[nd.input[0]] == 0: drop.add(nd.input[0])
+              else:
+                  keep.append(nd)
+          print("TRANSPOSES_FOLDED", folded, "ELEMENTS", elems)
+          del g.node[:]; g.node.extend(keep)
+          rest = [t for t in g.initializer if t.name not in drop]
+          del g.initializer[:]; g.initializer.extend(rest); g.initializer.extend(new_inits)
+          onnx.save_model(m, "model.folded.onnx", save_as_external_data=True, all_tensors_to_one_file=True,
+                          location="model.folded.onnx.data", size_threshold=1024)
+          PY
+          ls -l model.folded*
       - name: Quantize int8
         run: |
           python - <<'PY'
@@ -47,7 +83,7 @@ jobs:
           # the fp32 graph is over 2 GB, so it cannot be serialized in one protobuf: the quantizer writes external data,
           # then the int8 model (about a quarter of the size) is re-saved as one self-contained file
           import onnx, os
-          quantize_dynamic("model.onnx", "model.q.onnx", weight_type=QuantType.QInt8, use_external_data_format=True)
+          quantize_dynamic("model.folded.onnx", "model.q.onnx", weight_type=QuantType.QInt8, use_external_data_format=True)
           import collections, numpy as np
           m = onnx.load("model.q.onnx", load_external_data=True)
           by = collections.Counter(); 

@@ -48,9 +48,24 @@ jobs:
           # then the int8 model (about a quarter of the size) is re-saved as one self-contained file
           import onnx, os
           quantize_dynamic("model.onnx", "model.q.onnx", weight_type=QuantType.QInt8, use_external_data_format=True)
+          import collections, numpy as np
           m = onnx.load("model.q.onnx", load_external_data=True)
-          onnx.save_model(m, "model.int8.onnx", save_as_external_data=False)
-          print("INT8_SINGLE_FILE_BYTES", os.path.getsize("model.int8.onnx"))
+          by = collections.Counter(); 
+          for t in m.graph.initializer:
+              n = int(np.prod(t.dims)) if len(t.dims) else 1
+              by[onnx.TensorProto.DataType.Name(t.data_type)] += n
+          print("INITIALIZER_ELEMENTS_BY_DTYPE", dict(by))
+          est = by["INT8"] + by["UINT8"] + 4*by["FLOAT"] + 2*by["FLOAT16"] + 8*by["INT64"] + 4*by["INT32"]
+          print("ESTIMATED_BYTES", est)
+          for f in sorted(os.listdir(".")):
+              if f.startswith("model") or f.endswith(".data"):
+                  print("FILE", f, os.path.getsize(f))
+          if est < 1.9*1024**3:
+              onnx.save_model(m, "model.int8.onnx", save_as_external_data=False)
+              print("INT8_SINGLE_FILE_BYTES", os.path.getsize("model.int8.onnx"))
+          else:
+              print("OVER_2GB_NOT_SAVED_AS_ONE_FILE: stop and ask before any upload")
+              raise SystemExit(1)
           PY
           ls -l model*
       - name: Smoke test the int8 file and size gate

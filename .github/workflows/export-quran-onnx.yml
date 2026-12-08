@@ -1,0 +1,61 @@
+name: Export quran-phoneme-w2v-bert to ONNX int8
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install
+        run: |
+          pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
+          pip install --quiet transformers onnx onnxruntime
+          free -g
+      - name: Export fp32 ONNX
+        run: |
+          cat > export.py <<'PY'
+          import torch
+          from transformers import Wav2Vec2BertForCTC
+          m = Wav2Vec2BertForCTC.from_pretrained("uabbas79/quran-phoneme-w2v-bert").eval()
+          class W(torch.nn.Module):
+              def __init__(s, m):
+                  super().__init__(); s.m = m
+              def forward(s, f, mask):
+                  return s.m(input_features=f, attention_mask=mask).logits
+          w = W(m).eval()
+          f = torch.zeros(1, 200, 160); mask = torch.ones(1, 200, dtype=torch.long)
+          torch.onnx.export(w, (f, mask), "model.onnx", input_names=["input_features","attention_mask"],
+                            output_names=["logits"], opset_version=17, do_constant_folding=False)
+          PY
+          python export.py
+          ls -l model*
+      - name: Quantize int8
+        run: |
+          python - <<'PY'
+          from onnxruntime.quantization import quantize_dynamic, QuantType
+          quantize_dynamic("model.onnx", "model.int8.onnx", weight_type=QuantType.QInt8)
+          PY
+          ls -l model*
+      - name: Smoke test the int8 file and size gate
+        run: |
+          python - <<'PY'
+          import onnxruntime as ort, numpy as np, os
+          s = ort.InferenceSession("model.int8.onnx")
+          out = s.run(None, {"input_features": np.zeros((1,200,160),np.float32), "attention_mask": np.ones((1,200),np.int64)})
+          print("logits shape", out[0].shape)
+          n = os.path.getsize("model.int8.onnx"); print("SIZE_BYTES", n)
+          assert n <= 2*1024**3, "over 2 GB: not uploaded, ask first"
+          PY
+          sha256sum model.int8.onnx
+          echo "SIZE_BYTES_SHELL $(stat -c %s model.int8.onnx)"
+      - name: Upload as release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create quran-w2v-bert-int8-v1 --repo "$GITHUB_REPOSITORY" --title "quran-phoneme-w2v-bert int8 ONNX" --notes "Export of uabbas79/quran-phoneme-w2v-bert (MIT) to ONNX opset 17, dynamic int8 quantization. Input: input_features [1,T,160], attention_mask [1,T]. Output: logits." model.int8.onnx
+          gh release view quran-w2v-bert-int8-v1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[]|"\(.name) \(.size) \(.url)"'

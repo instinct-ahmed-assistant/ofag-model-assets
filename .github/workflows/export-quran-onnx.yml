@@ -14,7 +14,7 @@ jobs:
       - name: Install
         run: |
           pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu
-          pip install --quiet transformers onnx onnxruntime
+          pip install --quiet transformers onnx onnxruntime onnxscript
           free -g
       - name: Export fp32 ONNX
         run: |
@@ -29,8 +29,14 @@ jobs:
                   return s.m(input_features=f, attention_mask=mask).logits
           w = W(m).eval()
           f = torch.zeros(1, 200, 160); mask = torch.ones(1, 200, dtype=torch.long)
-          torch.onnx.export(w, (f, mask), "model.onnx", input_names=["input_features","attention_mask"],
-                            output_names=["logits"], opset_version=17, do_constant_folding=False)
+          kw = dict(input_names=["input_features","attention_mask"], output_names=["logits"], opset_version=17, do_constant_folding=False)
+          try:
+              torch.onnx.export(w, (f, mask), "model.onnx", **kw)
+              print("EXPORT_PATH default exporter")
+          except Exception as e:
+              print("default exporter failed:", repr(e)[:400])
+              torch.onnx.export(w, (f, mask), "model.onnx", dynamo=False, **kw)
+              print("EXPORT_PATH legacy exporter (dynamo=False)")
           PY
           python export.py
           ls -l model*

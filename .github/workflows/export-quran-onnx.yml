@@ -44,7 +44,13 @@ jobs:
         run: |
           python - <<'PY'
           from onnxruntime.quantization import quantize_dynamic, QuantType
-          quantize_dynamic("model.onnx", "model.int8.onnx", weight_type=QuantType.QInt8)
+          # the fp32 graph is over 2 GB, so it cannot be serialized in one protobuf: the quantizer writes external data,
+          # then the int8 model (about a quarter of the size) is re-saved as one self-contained file
+          import onnx, os
+          quantize_dynamic("model.onnx", "model.q.onnx", weight_type=QuantType.QInt8, use_external_data_format=True)
+          m = onnx.load("model.q.onnx", load_external_data=True)
+          onnx.save_model(m, "model.int8.onnx", save_as_external_data=False)
+          print("INT8_SINGLE_FILE_BYTES", os.path.getsize("model.int8.onnx"))
           PY
           ls -l model*
       - name: Smoke test the int8 file and size gate

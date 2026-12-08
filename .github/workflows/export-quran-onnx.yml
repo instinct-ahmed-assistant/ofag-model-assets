@@ -29,7 +29,8 @@ jobs:
                   return s.m(input_features=f, attention_mask=mask).logits
           w = W(m).eval()
           f = torch.zeros(1, 200, 160); mask = torch.ones(1, 200, dtype=torch.long)
-          kw = dict(input_names=["input_features","attention_mask"], output_names=["logits"], opset_version=17, do_constant_folding=False)
+          kw = dict(input_names=["input_features","attention_mask"], output_names=["logits"], opset_version=17, do_constant_folding=False,
+                    dynamic_axes={"input_features": {0: "batch", 1: "frames"}, "attention_mask": {0: "batch", 1: "frames"}, "logits": {0: "batch", 1: "out_frames"}})
           try:
               torch.onnx.export(w, (f, mask), "model.onnx", **kw)
               print("EXPORT_PATH default exporter")
@@ -121,7 +122,7 @@ jobs:
           print("ORT_VERSION", ort.__version__)
           s = ort.InferenceSession("model.int8.onnx", providers=["CPUExecutionProvider"])
           print("OPS_OK_SESSION_CREATED")
-          for T in (200, 300, 150):
+          for T in (200, 300, 150, 400, 1000):
               try:
                   out = s.run(None, {"input_features": np.random.randn(1,T,160).astype(np.float32), "attention_mask": np.ones((1,T),np.int64)})
                   print("LENGTH_TEST T=%d logits %s finite=%s" % (T, out[0].shape, bool(np.isfinite(out[0]).all())))
@@ -136,5 +137,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create quran-w2v-bert-int8-v2-matmul-only --repo "$GITHUB_REPOSITORY" --title "quran-phoneme-w2v-bert int8 ONNX" --notes "Export of uabbas79/quran-phoneme-w2v-bert (MIT) to ONNX opset 17, dynamic int8 quantization of MatMul weights only (Conv stays float, so no ConvInteger op, which CPU/mobile runtimes often lack). Input: input_features [1,T,160], attention_mask [1,T]. Output: logits." model.int8.onnx
-          gh release view quran-w2v-bert-int8-v2-matmul-only --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[]|"\(.name) \(.size) \(.url)"'
+          gh release create quran-w2v-bert-int8-v3-dynamic --repo "$GITHUB_REPOSITORY" --title "quran-phoneme-w2v-bert int8 ONNX" --notes "Export of uabbas79/quran-phoneme-w2v-bert (MIT) to ONNX opset 17, dynamic int8 quantization of MatMul weights only (Conv stays float, so no ConvInteger op, which CPU/mobile runtimes often lack). Input: input_features [B,T,160], attention_mask [B,T] (dynamic batch and frames). Output: logits." model.int8.onnx
+          gh release view quran-w2v-bert-int8-v3-dynamic --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[]|"\(.name) \(.size) \(.url)"'

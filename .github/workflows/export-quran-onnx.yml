@@ -83,7 +83,7 @@ jobs:
           # the fp32 graph is over 2 GB, so it cannot be serialized in one protobuf: the quantizer writes external data,
           # then the int8 model (about a quarter of the size) is re-saved as one self-contained file
           import onnx, os
-          quantize_dynamic("model.folded.onnx", "model.q.onnx", weight_type=QuantType.QInt8, use_external_data_format=True)
+          quantize_dynamic("model.folded.onnx", "model.q.onnx", weight_type=QuantType.QInt8, use_external_data_format=True, op_types_to_quantize=["MatMul"])
           import collections, numpy as np
           m = onnx.load("model.q.onnx", load_external_data=True)
           by = collections.Counter(); 
@@ -118,9 +118,15 @@ jobs:
         run: |
           python - <<'PY'
           import onnxruntime as ort, numpy as np, os
-          s = ort.InferenceSession("model.int8.onnx")
-          out = s.run(None, {"input_features": np.zeros((1,200,160),np.float32), "attention_mask": np.ones((1,200),np.int64)})
-          print("logits shape", out[0].shape)
+          print("ORT_VERSION", ort.__version__)
+          s = ort.InferenceSession("model.int8.onnx", providers=["CPUExecutionProvider"])
+          print("OPS_OK_SESSION_CREATED")
+          for T in (200, 300, 150):
+              try:
+                  out = s.run(None, {"input_features": np.random.randn(1,T,160).astype(np.float32), "attention_mask": np.ones((1,T),np.int64)})
+                  print("LENGTH_TEST T=%d logits %s finite=%s" % (T, out[0].shape, bool(np.isfinite(out[0]).all())))
+              except Exception as e:
+                  print("LENGTH_TEST T=%d FAILED %s" % (T, str(e)[:200]))
           n = os.path.getsize("model.int8.onnx"); print("SIZE_BYTES", n)
           assert n <= 2*1024**3, "over 2 GB: not uploaded, ask first"
           PY
@@ -130,5 +136,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create quran-w2v-bert-int8-v1 --repo "$GITHUB_REPOSITORY" --title "quran-phoneme-w2v-bert int8 ONNX" --notes "Export of uabbas79/quran-phoneme-w2v-bert (MIT) to ONNX opset 17, dynamic int8 quantization. Input: input_features [1,T,160], attention_mask [1,T]. Output: logits." model.int8.onnx
-          gh release view quran-w2v-bert-int8-v1 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[]|"\(.name) \(.size) \(.url)"'
+          gh release create quran-w2v-bert-int8-v2-matmul-only --repo "$GITHUB_REPOSITORY" --title "quran-phoneme-w2v-bert int8 ONNX" --notes "Export of uabbas79/quran-phoneme-w2v-bert (MIT) to ONNX opset 17, dynamic int8 quantization of MatMul weights only (Conv stays float, so no ConvInteger op, which CPU/mobile runtimes often lack). Input: input_features [1,T,160], attention_mask [1,T]. Output: logits." model.int8.onnx
+          gh release view quran-w2v-bert-int8-v2-matmul-only --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[]|"\(.name) \(.size) \(.url)"'

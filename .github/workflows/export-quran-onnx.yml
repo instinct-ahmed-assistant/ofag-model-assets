@@ -55,6 +55,16 @@ jobs:
               n = int(np.prod(t.dims)) if len(t.dims) else 1
               by[onnx.TensorProto.DataType.Name(t.data_type)] += n
           print("INITIALIZER_ELEMENTS_BY_DTYPE", dict(by))
+          # which ops still consume the float weights, largest first
+          sizes = {t.name: (int(np.prod(t.dims)) if len(t.dims) else 1) for t in m.graph.initializer if t.data_type == onnx.TensorProto.FLOAT}
+          ops = collections.Counter(); ex = {}
+          for nd in m.graph.node:
+              for i in nd.input:
+                  if i in sizes:
+                      ops[nd.op_type] += sizes[i]; ex.setdefault(nd.op_type, i)
+          print("FLOAT_ELEMENTS_BY_CONSUMER_OP", dict(ops.most_common()))
+          print("FLOAT_EXAMPLE_INITIALIZER_BY_OP", ex)
+          print("NODE_OPS", dict(collections.Counter(nd.op_type for nd in m.graph.node).most_common(25)))
           est = by["INT8"] + by["UINT8"] + 4*by["FLOAT"] + 2*by["FLOAT16"] + 8*by["INT64"] + 4*by["INT32"]
           print("ESTIMATED_BYTES", est)
           for f in sorted(os.listdir(".")):
